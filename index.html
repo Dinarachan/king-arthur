@@ -627,6 +627,41 @@ let pendingAchievements = [];
 let openedWorkoutId = null;
 
 /* ══════════════════════════════════════
+   SERVICE WORKER + УВЕДОМЛЕНИЯ
+══════════════════════════════════════ */
+let swReg = null;
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('./sw.js').then(reg => {
+    swReg = reg;
+    navigator.serviceWorker.ready.then(r => { swReg = r; });
+  }).catch(()=>{});
+}
+
+async function requestNotifPermission(){
+  if(!('Notification' in window)) return false;
+  if(Notification.permission === 'granted') return true;
+  if(Notification.permission === 'denied') return false;
+  const perm = await Notification.requestPermission();
+  return perm === 'granted';
+}
+
+function getSWActive(){
+  return swReg?.active || navigator.serviceWorker?.controller || null;
+}
+
+function scheduleRestNotification(endTime){
+  const sw = getSWActive();
+  if(sw && Notification.permission === 'granted'){
+    sw.postMessage({ type: 'SCHEDULE_NOTIFICATION', endTime });
+  }
+}
+
+function cancelRestNotification(){
+  const sw = getSWActive();
+  if(sw) sw.postMessage({ type: 'CANCEL_NOTIFICATION' });
+}
+
+/* ══════════════════════════════════════
    INIT
 ══════════════════════════════════════ */
 loadDB();
@@ -1462,15 +1497,16 @@ document.addEventListener('visibilitychange', () => {
       restRemaining = Math.max(0, Math.round((restEndTime - Date.now()) / 1000));
       if(restRemaining <= 0){
         if(restInterval){ clearInterval(restInterval); restInterval = null; }
-        onRestDone();
+        onRestDone(); // onRestDone сам отменит уведомление
       } else {
+        // Таймер ещё идёт — уведомление остаётся запланированным
         updateRestUI();
       }
     }
   }
 });
 
-function startRest(secs){
+async function startRest(secs){
   restTotal = secs || restTotal;
   restRemaining = restTotal;
   restEndTime = Date.now() + restTotal * 1000;
@@ -1478,6 +1514,9 @@ function startRest(secs){
   document.getElementById('rest-overlay').classList.add('show');
   if(restInterval) clearInterval(restInterval);
   restInterval = setInterval(tickRest, 500);
+  // Запросить разрешение на уведомления и запланировать
+  await requestNotifPermission();
+  scheduleRestNotification(restEndTime);
 }
 
 function tickRest(){
@@ -1511,11 +1550,14 @@ function addRestSecs(delta){
 
 function skipRest(){
   clearInterval(restInterval);
+  restEndTime = 0;
+  cancelRestNotification();
   document.getElementById('rest-overlay').classList.remove('show');
 }
 
 function onRestDone(){
   restEndTime = 0;
+  cancelRestNotification(); // отменяем уведомление — мы уже в приложении
   document.getElementById('rest-overlay').classList.remove('show');
   if(navigator.vibrate) navigator.vibrate([200,100,200]);
   playRestEndSound();
