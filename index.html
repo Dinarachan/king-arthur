@@ -1391,19 +1391,10 @@ function hasComeback(){
    WEB AUDIO (звук таймера)
 ══════════════════════════════════════ */
 let audioCtx = null;
-function ensureAudio(){
-  if(!audioCtx){
-    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e){}
-  }
-  if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-}
-document.addEventListener('touchstart', ensureAudio);
-document.addEventListener('click', ensureAudio);
+let pendingRestDoneSound = false;
 
-function playRestEndSound(){
+function doBeep(){
   try {
-    ensureAudio();
-    if(!audioCtx) return;
     [0, 0.35, 0.7].forEach(t => {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
@@ -1416,7 +1407,38 @@ function playRestEndSound(){
       osc.start(audioCtx.currentTime + t);
       osc.stop(audioCtx.currentTime + t + 0.3);
     });
-  } catch(e) {}
+    pendingRestDoneSound = false;
+  } catch(e){}
+}
+
+function ensureAudio(){
+  if(!audioCtx){
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e){}
+  }
+  if(audioCtx && audioCtx.state === 'suspended'){
+    audioCtx.resume().then(() => {
+      if(pendingRestDoneSound) doBeep();
+    });
+  } else if(audioCtx && audioCtx.state === 'running' && pendingRestDoneSound){
+    doBeep();
+  }
+}
+document.addEventListener('touchstart', ensureAudio);
+document.addEventListener('click', ensureAudio);
+
+function playRestEndSound(){
+  try {
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if(audioCtx.state === 'running'){
+      doBeep();
+    } else {
+      // Контекст приостановлен (iOS фон) — ставим в очередь
+      pendingRestDoneSound = true;
+      audioCtx.resume().then(() => { if(pendingRestDoneSound) doBeep(); }).catch(()=>{});
+    }
+  } catch(e) {
+    pendingRestDoneSound = true;
+  }
 }
 
 /* ══════════════════════════════════════
@@ -1430,13 +1452,20 @@ const REST_CIRCUMFERENCE = 591; // 2π×94
 
 // Пересчёт при возврате из фона (музыка продолжает играть)
 document.addEventListener('visibilitychange', () => {
-  if(document.visibilityState === 'visible' && restEndTime > 0 && restInterval){
-    restRemaining = Math.max(0, Math.round((restEndTime - Date.now()) / 1000));
-    if(restRemaining <= 0){
-      clearInterval(restInterval); restInterval = null;
-      onRestDone();
-    } else {
-      updateRestUI();
+  if(document.visibilityState === 'visible'){
+    // Пробуем возобновить аудиоконтекст
+    if(audioCtx && audioCtx.state === 'suspended'){
+      audioCtx.resume().then(() => { if(pendingRestDoneSound) doBeep(); });
+    }
+    // Пересчёт таймера
+    if(restEndTime > 0){
+      restRemaining = Math.max(0, Math.round((restEndTime - Date.now()) / 1000));
+      if(restRemaining <= 0){
+        if(restInterval){ clearInterval(restInterval); restInterval = null; }
+        onRestDone();
+      } else {
+        updateRestUI();
+      }
     }
   }
 });
